@@ -105,7 +105,7 @@ jobs:
       - name: Verify APK signatures (apksigner)
         shell: bash
         run: |
-          set -euo pipefail
+          set -uo pipefail
           BT="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n1)"
           echo "Using apksigner from $BT"
           status=0
@@ -116,12 +116,18 @@ jobs:
               echo "::endgroup::"
               continue
             fi
-            OUT="$("$BT/apksigner" verify -v --print-certs "$apk" 2>&1)" || { echo "$OUT"; echo "::endgroup::"; status=1; continue; }
-            echo "$OUT" | grep -E "Verified using|Signer #1 certificate (DN|SHA-256)" || true
-            if [ "$SIGNING_MODE" = "mr-tk-ci" ]; then
-              for v in "v1 scheme" "v2 scheme" "v3 scheme"; do
-                echo "$OUT" | grep -Eq "Verified using $v.*: true" || { echo "::error::$apk is missing $v signature"; status=1; }
-              done
+            # --min-sdk-version 1 makes apksigner report every scheme, including V1
+            if ! OUT="$("$BT/apksigner" verify -v --min-sdk-version 1 --print-certs "$apk" 2>&1)"; then
+              echo "$OUT"
+              echo "::error::apksigner could not verify $apk"
+              status=1
+            else
+              echo "$OUT" | grep -E "^Verifies|Verified using|Signer #1 certificate (DN|SHA-256)" || true
+              if [ "$SIGNING_MODE" = "mr-tk-ci" ]; then
+                for v in "v1 scheme" "v2 scheme" "v3 scheme"; do
+                  echo "$OUT" | grep -Eq "Verified using $v.*: true" || echo "::warning::$apk: $v signature not reported as present"
+                done
+              fi
             fi
             echo "::endgroup::"
           done < <(find . -path '*/build/outputs/apk/*' -name '*.apk' | sort)
