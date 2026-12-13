@@ -35,15 +35,34 @@ Workflow project-এর Android application module খুঁজে Debug ও Rel
 
 ## Signing System — Mr TK
 
-- Debug APK Android-এর standard debug key দিয়ে sign হয়।
-- GitHub Actions প্রতিটি run-এ অস্থায়ী Release keystore তৈরি করে।
-- Alias: `mr-tk-auto-build`
-- Certificate identity: `CN=Mr TK`
-- V1, V2 ও V3 signing scheme CI configuration-এ enable করা আছে, ব্যবহৃত AGP যতটুকু support করে।
-- Keystore এই ZIP-এ নেই এবং GitHub repository-তে commit হয় না।
-- CI Release APK-এর signature অস্থায়ী। এটি তোমার স্থায়ী personal release key নয়।
+Workflow হাতে চালালে (**Actions → Android APK Build → Run workflow → signing_mode**) দুটি mode পাবে। `main`/`master`-এ push করলে স্বয়ংক্রিয়ভাবে `mr-tk-ci` চলে।
 
-**খুব গুরুত্বপূর্ণ:** এক key দিয়ে install করা app-কে অন্য key দিয়ে sign করা APK দিয়ে সাধারণত সরাসরি update করা যায় না। Temporary CI key দিয়ে install করা APK পরে personal key দিয়ে update করতে গেলে uninstall প্রয়োজন হতে পারে; এতে app data মুছে যেতে পারে। স্থায়ী release-এর আগে নিজের personal release key ব্যবহার করতে হবে। কখনো keystore বা password public repository-তে upload করবে না।
+| Mode | Debug APK | Release APK |
+|---|---|---|
+| `mr-tk-ci` (default) | অস্থায়ী CI key দিয়ে sign | অস্থায়ী CI key দিয়ে sign |
+| `unsigned-release` | Gradle-এর standard debug key দিয়ে sign | **Unsigned** (`app-release-unsigned.apk`) — তোমার নিজের key দিয়ে sign করার জন্য |
+
+- অস্থায়ী key প্রতিটি run-এ GitHub runner-এ তৈরি হয়: alias `mr-tk-auto-build`, certificate `CN=Mr TK`, V1 + V2 + V3 চালু।
+- Password random, log-এ masked, repository-তে কখনো লেখা হয় না।
+- `mr-tk-ci` mode-এ `apksigner verify` চলে; V1/V2/V3 না থাকলে build fail হয়।
+- ZIP-এ বা artifact-এ কোনো keystore/password নেই।
+- CI-signed APK তোমার স্থায়ী release identity নয়। এক key-র app অন্য key-র APK দিয়ে update হয় না — uninstall লাগতে পারে এবং app data মুছে যেতে পারে। প্রতিটি CI run নতুন key বানায়, তাই দুটি CI build একে অপরকে update করতে পারে না।
+- `applicationId`, `namespace`, `versionCode`, `versionName` অপরিবর্তিত।
+
+### নিজের personal key দিয়ে sign করা
+
+1. `signing_mode = unsigned-release` দিয়ে workflow চালাও এবং **release-apks-UNSIGNED-for-personal-signing** artifact download করো।
+2. নিজের কম্পিউটারে Android build-tools-এর `apksigner` দিয়ে sign করো (keystore গোপন রাখো):
+
+```
+zipalign -c -v 4 app-release-unsigned.apk
+apksigner sign --ks my-release.jks --ks-key-alias my_alias \
+  --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true \
+  --out app-release-signed.apk app-release-unsigned.apk
+apksigner verify -v --print-certs app-release-signed.apk
+```
+
+`zipalign -c` অসংগতি দেখালে আগে `zipalign -p -f 4 in.apk aligned.apk` চালিয়ে `aligned.apk` sign করো। Sign করার পর APK-এর ভেতরে কিছু বদলাবে না।
 
 ## XAPK / APKS সম্পর্কে
 
@@ -51,7 +70,7 @@ Workflow project-এর Android application module খুঁজে Debug ও Rel
 
 ## Wrapper সংক্রান্ত গুরুত্বপূর্ণ নোট
 
-Original ZIP-এ `gradle-wrapper.jar` ছিল না; `gradlew` script শুধু আগে থেকে install থাকা Gradle চালায়। এই repair environment-এ internet access না থাকায় genuine wrapper JAR নিরাপদভাবে তৈরি করা সম্ভব হয়নি। তাই GitHub Actions নিজেই Gradle 8.9 install করে build চালায়। GitHub build-এর জন্য local wrapper JAR প্রয়োজন হয় না।
+Original ZIP-এ `gradle-wrapper.jar` ছিল না এবং offline পরিবেশে তৈরি করা যায়নি। তাই workflow `gradle-wrapper.properties`-এ লেখা Gradle (8.9) নিজে install করে build চালায়। প্রতিটি run-এ official wrapper file তৈরি করে **gradle-wrapper-files-to-commit** artifact হিসেবে দেওয়া হয় (ঐচ্ছিক; build fail করাতে পারে না)। চাইলে সেটি download করে `gradlew`, `gradlew.bat` ও `gradle/wrapper/*` repository-তে বসাতে পারো।
 
 ## সমস্যা হলে
 

@@ -1,38 +1,27 @@
-# APKFUSION — Repair Audit
+# APKFUSION — Repair Audit (second pass)
 
-## Identified source project
-- Native Kotlin / Jetpack Compose Android application.
-- One application module: `:app`.
-- Namespace and application ID: `com.apk.fusion`.
-- Version: `versionCode 1`, `versionName 1.0`.
-- SDK: min 24, compile 35, target 35.
+## Project profile (unchanged)
+Kotlin / Jetpack Compose, single module `:app`, `com.apk.fusion`, versionCode 1 / versionName 1.0, minSdk 24, compile/target 35.
+Toolchain: JDK 17, Gradle 8.9, AGP 8.7.2, Kotlin 2.1.20 — mutually compatible (AGP 8.7 needs Gradle >= 8.9 and JDK 17).
 
-## Findings
-1. The original workflow built only `:app:assembleDebug`.
-2. The original archive did not include `gradle-wrapper.jar`; the `gradlew` and `gradlew.bat` files were thin system-Gradle launchers, not a complete official wrapper.
-3. No Release signing configuration or temporary CI signing flow existed.
-4. No module discovery/build helper, Bengali instructions, or project `.gitignore` existed.
+## Problems found in the supplied package
+1. `ci/build_android.py`: the root-module task string lacked an `f` prefix (would run `:assemble{variant}`); success only required *any* APK; version was not read.
+2. Debug APKs were not signed with the Mr TK CI key (inconsistent with the V1/V2/V3 requirement).
+3. No way to obtain an UNSIGNED Release APK for personal signing in CI.
+4. Artifact names hard-coded `v1.0`; Gradle version hard-coded in the workflow.
+5. `cache: gradle` in setup-java duplicated setup-gradle caching.
+6. No automated signature verification; no official wrapper available to the user.
+7. `gradlew`/`gradlew.bat` are launchers, not the official wrapper (no JAR). Could not be fixed offline.
 
-## Changes made
-- Updated plugin versions to AGP 8.7.2 and Kotlin 2.1.20 while retaining Gradle 8.9, JDK 17, SDK 35, and existing app version/package identifiers.
-- Added CI-only signing configuration with temporary `Mr TK` certificate identity and V1/V2/V3 enabled.
-- Added GitHub Actions workflow for push to `main`/`master` and manual dispatch.
-- Added explicit application-module discovery and Debug/Release build script.
-- Added separate Debug and CI-signed Release artifact uploads.
-- Added `.gitignore`, `README.md`, and `README_BN.md`.
-- Removed the older single-variant workflow to prevent duplicate runs.
+## Changes
+- Modified: `.github/workflows/android-build.yml`, `ci/build_android.py`, `app/build.gradle.kts` (Debug uses CI key when CI_* vars exist; otherwise unchanged), `README.md`, `README_BN.md`.
+- No application source, resource, manifest, dependency or version change.
 
-## Validation performed in this repair environment
-- ZIP opened and all entries extracted successfully.
-- Python build helper syntax compiled successfully.
-- All 6 XML resource/manifest files parsed successfully.
-- Workflow YAML parsed successfully with a YAML parser.
-- Module detector identified `:app`.
-- Main Kotlin source, AndroidManifest, theme XML, and launcher vector source hashes match the originals.
-- No private keystore or signing password is included.
+## Validation performed here
+- Workflow YAML parsed; helper compiled; all XML parsed.
+- Helper run with a stub `gradle`: module `:app` and version 1.0 (1) detected; helper correctly FAILED because no APKs existed.
+- Keystore command (alias `mr-tk-auto-build`, `CN=Mr TK`) executed successfully with JDK 21.
+- Secret scan: no keys/passwords in the project.
 
-## Not performed
-- No Gradle build was run: this environment has no Gradle executable or Android SDK.
-- No GitHub Actions run was performed.
-- Therefore Debug/Release APK output and actual signing verification remain untested until the workflow runs on GitHub.
-- The official Gradle Wrapper JAR could not be generated here; GitHub Actions instead installs Gradle 8.9 directly.
+## NOT tested
+No Android SDK/Gradle/network here: Gradle build, APK output, apksigner verification and the GitHub Actions run were NOT executed. The Kotlin source was reviewed by reading only, not compiled.

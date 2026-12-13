@@ -33,7 +33,13 @@ android {
         }
     }
     buildTypes {
-        getByName("debug")
+        getByName("debug") {
+            // Only in CI: sign Debug with the same temporary "Mr TK" key (V1/V2/V3).
+            // Locally (no CI_* variables) AGP's standard debug key is used.
+            if (hasCiSigning) {
+                signingConfig = signingConfigs.getByName("ci")
+            }
+        }
         getByName("release") {
             if (hasCiSigning) {
                 signingConfig = signingConfigs.getByName("ci")

@@ -42,23 +42,41 @@ AGP 8.7.2 requires Gradle 8.9 and JDK 17. The checked-in versions are aligned.
 7. Open the completed workflow run. Download the Debug and/or Release artifact from the **Artifacts** section.
 8. Extract the downloaded artifact ZIP to get the `.apk` file.
 
-The workflow detects application modules with explicit `com.android.application` plugin declarations, then attempts both `assembleDebug` and `assembleRelease` for each detected module. It uploads any APK files produced, and the job fails if a requested build task fails or no APK is generated.
+The workflow detects application modules with explicit `com.android.application` plugin declarations, then attempts both `assembleDebug` and `assembleRelease` for each detected module. It reads the version from the module, uploads Debug and Release APKs with the version in the artifact name, and the job fails if a build task fails or a Debug/Release APK is missing.
 
 ## Signing
 
-- Debug APKs use Android Gradle's standard debug signing key.
-- GitHub Actions creates a temporary keystore for the Release build. Its alias is `mr-tk-auto-build` and its certificate common name is `Mr TK`.
-- V1, V2 and V3 APK signature schemes are enabled in the CI signing configuration where supported by the configured AGP.
-- The temporary keystore is generated on the GitHub runner. It is not included in this ZIP, committed to the repository, or retained as a downloadable artifact.
-- The CI-signed Release APK is for testing/distribution experiments, **not** a permanent personal release identity.
-- Android updates generally require the new APK to be signed by the same signing identity as the installed app. An APK signed with this temporary CI key cannot be updated in place by an APK signed with a different personal key; users may need to uninstall first, which can remove app data.
-- For a long-term public release, configure your own protected signing key in a later release workflow. Never commit that key or its passwords.
+Two modes are available when you run the workflow manually (**Actions → Android APK Build → Run workflow → signing_mode**). Pushes to `main`/`master` use the default `mr-tk-ci`.
 
-For a local unsigned Release APK, run `assembleRelease` without the `CI_KEYSTORE_PATH`, `CI_STORE_PASSWORD`, `CI_KEY_ALIAS` and `CI_KEY_PASSWORD` environment variables. Whether the resulting artifact is unsigned depends on the AGP/build-type configuration. The GitHub workflow intentionally supplies a temporary key so its Release APK is signed.
+| Mode | Debug APK | Release APK |
+|---|---|---|
+| `mr-tk-ci` (default) | Signed with the temporary CI key | Signed with the temporary CI key |
+| `unsigned-release` | Signed with AGP's standard debug key (always signed by Gradle) | **Unsigned** (`app-release-unsigned.apk`) for your own personal signing |
+
+- The temporary key is generated on the GitHub runner on every run: alias `mr-tk-auto-build`, certificate `CN=Mr TK`, V1 + V2 + V3 schemes enabled. The password is random, masked in logs, and never written to the repository.
+- The workflow runs `apksigner verify` on every signed APK and fails if V1, V2 or V3 is missing in `mr-tk-ci` mode.
+- No keystore or password is in this ZIP, and none is uploaded as an artifact.
+- A CI-signed APK is **not** your permanent release identity. Android only updates an installed app with an APK signed by the same key, so an app installed from a temporary-key APK cannot be updated by one signed with your personal key (uninstall first; this can erase app data). Every CI run creates a *new* temporary key, so two CI builds also cannot update each other.
+- `applicationId`, `namespace`, `versionCode` and `versionName` are untouched.
+
+### Signing with your own personal key
+
+1. Run the workflow with `signing_mode = unsigned-release` and download the **release-apks-UNSIGNED-for-personal-signing** artifact.
+2. Check alignment, then sign with `apksigner` from Android build-tools (do this on your own machine; keep your keystore private):
+
+```
+zipalign -c -v 4 app-release-unsigned.apk
+apksigner sign --ks my-release.jks --ks-key-alias my_alias \
+  --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true \
+  --out app-release-signed.apk app-release-unsigned.apk
+apksigner verify -v --print-certs app-release-signed.apk
+```
+
+If `zipalign -c` reports misalignment, run `zipalign -p -f 4 in.apk aligned.apk` first and sign `aligned.apk`. Never edit APK contents after signing.
 
 ## Gradle Wrapper note
 
-The supplied archive did not contain `gradle-wrapper.jar`; its `gradlew` scripts were lightweight launchers that call an already-installed Gradle. A genuine wrapper JAR could not be safely generated in this offline repair environment. To avoid a broken wrapper download, GitHub Actions installs the pinned Gradle 8.9 distribution directly and invokes it. The workflow does not depend on a local wrapper JAR.
+The supplied archive had no `gradle-wrapper.jar`, and one could not be generated offline. The workflow therefore installs the Gradle version named in `gradle/wrapper/gradle-wrapper.properties` (8.9) directly. As a convenience, every run also generates official wrapper files and uploads them as the **gradle-wrapper-files-to-commit** artifact (this step is optional and cannot fail the build). To get a full wrapper, download that artifact and copy `gradlew`, `gradlew.bat` and `gradle/wrapper/*` into your repository, replacing the lightweight launchers. The build helper uses the wrapper automatically when the JAR exists.
 
 ## Troubleshooting
 

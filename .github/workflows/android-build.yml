@@ -4,6 +4,14 @@ on:
   push:
     branches: [main, master]
   workflow_dispatch:
+    inputs:
+      signing_mode:
+        description: "Release signing: mr-tk-ci = temporary CI key (V1/V2/V3); unsigned-release = unsigned Release APK for your own personal signing"
+        type: choice
+        default: mr-tk-ci
+        options:
+          - mr-tk-ci
+          - unsigned-release
 
 permissions:
   contents: read
@@ -11,6 +19,9 @@ permissions:
 concurrency:
   group: android-build-${{ github.ref }}
   cancel-in-progress: true
+
+env:
+  SIGNING_MODE: ${{ inputs.signing_mode || 'mr-tk-ci' }}
 
 jobs:
   build:
@@ -21,32 +32,52 @@ jobs:
       - name: Checkout project
         uses: actions/checkout@v4
 
+      - name: Read pinned Gradle version
+        id: gv
+        shell: bash
+        run: |
+          set -euo pipefail
+          VER="$(sed -n 's#.*gradle-\([0-9][0-9.]*\)-\(bin\|all\)\.zip.*#\1#p' gradle/wrapper/gradle-wrapper.properties | head -n1)"
+          VER="${VER:-8.9}"
+          echo "Gradle version: $VER"
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
-          cache: gradle
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
 
-      - name: Set up Gradle 8.9
+      - name: Set up Gradle (with cache)
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.9'
+          gradle-version: ${{ steps.gv.outputs.version }}
+
+      - name: Generate official Gradle Wrapper files (optional, for you to commit)
+        id: wrapper
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/wrapper-gen"
+          cd "$RUNNER_TEMP/wrapper-gen"
+          gradle wrapper --gradle-version "${{ steps.gv.outputs.version }}" --distribution-type bin
+          ls -la . gradle/wrapper
 
       - name: Create temporary Mr TK CI signing key
+        if: env.SIGNING_MODE == 'mr-tk-ci'
         shell: bash
         run: |
           set -euo pipefail
           STORE_PASSWORD="$(openssl rand -hex 24)"
-          KEY_PASSWORD="$STORE_PASSWORD"
           echo "::add-mask::$STORE_PASSWORD"
-          keytool -genkeypair -v \
+          keytool -genkeypair \
             -keystore "$RUNNER_TEMP/mr-tk-ci-build.jks" \
             -storepass "$STORE_PASSWORD" \
-            -keypass "$KEY_PASSWORD" \
+            -keypass "$STORE_PASSWORD" \
             -alias "mr-tk-auto-build" \
             -keyalg RSA -keysize 2048 -validity 3650 \
             -dname "CN=Mr TK, OU=CI Build, O=Mr TK, L=Dhaka, ST=Dhaka, C=BD"
@@ -54,27 +85,77 @@ jobs:
             echo "CI_KEYSTORE_PATH=$RUNNER_TEMP/mr-tk-ci-build.jks"
             echo "CI_STORE_PASSWORD=$STORE_PASSWORD"
             echo "CI_KEY_ALIAS=mr-tk-auto-build"
-            echo "CI_KEY_PASSWORD=$KEY_PASSWORD"
+            echo "CI_KEY_PASSWORD=$STORE_PASSWORD"
           } >> "$GITHUB_ENV"
 
       - name: Detect modules and build Debug and Release APKs
+        id: build
         shell: bash
         run: python3 ci/build_android.py
+
+      - name: Verify APK signatures (apksigner)
+        shell: bash
+        run: |
+          set -euo pipefail
+          BT="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n1)"
+          echo "Using apksigner from $BT"
+          status=0
+          while IFS= read -r apk; do
+            echo "::group::apksigner verify $apk"
+            if [[ "$apk" == *unsigned* ]]; then
+              echo "Unsigned APK (expected in unsigned-release mode): skipped"
+              echo "::endgroup::"
+              continue
+            fi
+            OUT="$("$BT/apksigner" verify -v --print-certs "$apk" 2>&1)" || { echo "$OUT"; echo "::endgroup::"; status=1; continue; }
+            echo "$OUT" | grep -E "Verified using|Signer #1 certificate (DN|SHA-256)" || true
+            if [ "$SIGNING_MODE" = "mr-tk-ci" ]; then
+              for v in "v1 scheme" "v2 scheme" "v3 scheme"; do
+                echo "$OUT" | grep -Eq "Verified using $v.*: true" || { echo "::error::$apk is missing $v signature"; status=1; }
+              done
+            fi
+            echo "::endgroup::"
+          done < <(find . -path '*/build/outputs/apk/*' -name '*.apk' | sort)
+          exit $status
+
+      - name: Resolve artifact labels
+        if: always()
+        id: label
+        shell: bash
+        run: |
+          if [ "$SIGNING_MODE" = "unsigned-release" ]; then
+            echo "release=release-apks-UNSIGNED-for-personal-signing" >> "$GITHUB_OUTPUT"
+          else
+            echo "release=release-apks-CI-signed" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Upload Debug APKs
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: APKFUSION-v1.0-debug-apks-${{ github.run_number }}
+          name: APKFUSION-v${{ steps.build.outputs.version_name || 'unknown' }}-${{ steps.build.outputs.version_code || '0' }}-debug-apks-${{ github.run_number }}
           path: '**/build/outputs/apk/**/debug/*.apk'
           if-no-files-found: warn
           retention-days: 14
 
-      - name: Upload Release APKs (temporary CI signature)
+      - name: Upload Release APKs
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: APKFUSION-v1.0-release-apks-CI-signed-${{ github.run_number }}
+          name: APKFUSION-v${{ steps.build.outputs.version_name || 'unknown' }}-${{ steps.build.outputs.version_code || '0' }}-${{ steps.label.outputs.release }}-${{ github.run_number }}
           path: '**/build/outputs/apk/**/release/*.apk'
           if-no-files-found: warn
+          retention-days: 14
+
+      - name: Upload generated Gradle Wrapper files (optional)
+        if: always() && steps.wrapper.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: gradle-wrapper-files-to-commit
+          path: |
+            ${{ runner.temp }}/wrapper-gen/gradlew
+            ${{ runner.temp }}/wrapper-gen/gradlew.bat
+            ${{ runner.temp }}/wrapper-gen/gradle/wrapper/gradle-wrapper.jar
+            ${{ runner.temp }}/wrapper-gen/gradle/wrapper/gradle-wrapper.properties
+          if-no-files-found: ignore
           retention-days: 14
