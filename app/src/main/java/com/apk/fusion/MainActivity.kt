@@ -143,21 +143,35 @@ fun ApkFusionApp(resolver: ContentResolver) {
                         }
                         if (entries.isNotEmpty()) {
                             Spacer(Modifier.height(12.dp))
-                            Text("Split APKs are separate package components. They are not merged into one universal APK.", color=Color(0xFF67E8F9), fontSize=12.sp)
+                            Text("Create one APK only when this archive contains a universal.apk (or a single standalone APK). Split parts cannot safely be merged by simply combining files.", color=Color(0xFF67E8F9), fontSize=12.sp)
                             Button(onClick = { pickOutput.launch(null) }, modifier=Modifier.fillMaxWidth(), colors=ButtonDefaults.buttonColors(containerColor=Purple)) { Text("Choose output folder") }
                             Button(onClick = {
                                 val tree = saveTarget
                                 if (tree == null) { message = "Choose an output folder first."; return@Button }
                                 val source = selected ?: return@Button
-                                busy = true; message = "Extracting APK files…"
+                                busy = true; message = "Looking for a universal APK…"
+                                scope.launch {
+                                    val result = withContext(Dispatchers.IO) { exportSingleApk(resolver, source, tree, selectedName) }
+                                    busy = false
+                                    message = result
+                                    val success = result.startsWith("Created:")
+                                    logs = listOf(LogItem(selectedName, if (success) "Single APK created" else "Not converted", if (success) 1 else entries.size)) + logs
+                                    screen = "Result"
+                                }
+                            }, enabled=!busy && saveTarget != null, modifier=Modifier.fillMaxWidth(), colors=ButtonDefaults.buttonColors(containerColor=Purple)) { Text("Create Single APK") }
+                            TextButton(onClick = {
+                                val tree = saveTarget
+                                if (tree == null) { message = "Choose an output folder first."; return@TextButton }
+                                val source = selected ?: return@TextButton
+                                busy = true; message = "Extracting APK components…"
                                 scope.launch {
                                     val count = withContext(Dispatchers.IO) { extractApks(resolver, source, tree) }
                                     busy = false
                                     message = "Extracted $count APK file(s)."
-                                    logs = listOf(LogItem(selectedName, "Completed", count)) + logs
+                                    logs = listOf(LogItem(selectedName, "Extracted components", count)) + logs
                                     screen = "Result"
                                 }
-                            }, enabled=!busy && saveTarget != null, modifier=Modifier.fillMaxWidth(), colors=ButtonDefaults.buttonColors(containerColor=Color(0xFF3B2363))) { Text("Extract APK files") }
+                            }, enabled=!busy && saveTarget != null) { Text("Extract separate APK files", color=Muted) }
                         }
                     }
                     "Result" -> {
@@ -257,4 +271,49 @@ private fun extractApks(resolver: ContentResolver, source: Uri, tree: Uri): Int 
     }
     return count
 }
+
+/**
+ * Exports a real single-installable APK only if the archive already contains a
+ * universal APK, or contains exactly one standalone APK. Split APKs are not
+ * concatenated: doing so would produce an invalid package.
+ */
+private fun exportSingleApk(resolver: ContentResolver, source: Uri, tree: Uri, archiveName: String): String {
+    var universalBytes: ByteArray? = null
+    var onlyApkBytes: ByteArray? = null
+    var apkCount = 0
+    resolver.openInputStream(source)?.use { input ->
+        ZipInputStream(BufferedInputStream(input)).use { zip ->
+            var entry = zip.nextEntry
+            while (entry != null) {
+                val safe = entry.name.replace('\\', '/')
+                if (!entry.isDirectory && safe.lowercase().endsWith(".apk") && !safe.startsWith("/") && safe.split('/').none { it == ".." }) {
+                    val bytes = zip.readBytes()
+                    if (safe.substringAfterLast('/').equals("universal.apk", ignoreCase = true)) {
+                        universalBytes = bytes
+                        break
+                    }
+                    apkCount++
+                    onlyApkBytes = if (apkCount == 1) bytes else null
+                }
+                zip.closeEntry()
+                entry = zip.nextEntry
+            }
+        }
+    } ?: return "Could not open the selected archive."
+
+    val outputBytes = universalBytes ?: if (apkCount == 1) onlyApkBytes else null
+    if (outputBytes == null) {
+        return "Cannot create one APK: this archive contains split APK parts but no universal.apk. The original .aab (Android App Bundle) is required to generate a true universal APK. No invalid APK was created."
+    }
+    val root = android.provider.DocumentsContract.buildDocumentUriUsingTree(tree, android.provider.DocumentsContract.getTreeDocumentId(tree))
+    val baseName = archiveName.substringAfterLast('/').substringBeforeLast('.', "app")
+        .replace(Regex("[^A-Za-z0-9_-]"), "_").ifBlank { "APKFUSION" }
+    val output = android.provider.DocumentsContract.createDocument(
+        resolver, root, "application/vnd.android.package-archive", "${baseName}_Universal.apk"
+    ) ?: return "Could not create the output APK in the selected folder."
+    resolver.openOutputStream(output, "w")?.use { it.write(outputBytes) }
+        ?: return "Could not write the output APK."
+    return "Created: ${baseName}_Universal.apk"
+}
+
 private fun formatSize(bytes: Long): String = if (bytes <= 0) "Size unavailable" else if (bytes < 1024*1024) "${bytes/1024} KB" else "%.2f MB".format(bytes / 1024.0 / 1024.0)
