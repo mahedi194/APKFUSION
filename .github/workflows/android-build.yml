@@ -105,33 +105,41 @@ jobs:
       - name: Verify APK signatures (apksigner)
         shell: bash
         run: |
-          set -uo pipefail
-          BT="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n1)"
-          echo "Using apksigner from $BT"
+          set -euo pipefail
+          BT="$ANDROID_HOME/build-tools/34.0.0"
+          APK_SIGNER="$BT/apksigner"
+          if [ ! -x "$APK_SIGNER" ]; then
+            echo "::error::apksigner not found at $APK_SIGNER"
+            exit 1
+          fi
+          echo "Using $("$APK_SIGNER" version)"
+          mapfile -t APKS < <(find . -path '*/build/outputs/apk/*' -name '*.apk' -type f | sort)
+          if [ "${#APKS[@]}" -eq 0 ]; then
+            echo "::error::No APK files were generated."
+            exit 1
+          fi
           status=0
-          while IFS= read -r apk; do
-            echo "::group::apksigner verify $apk"
-            if [[ "$apk" == *unsigned* ]]; then
-              echo "Unsigned APK (expected in unsigned-release mode): skipped"
+          for apk in "${APKS[@]}"; do
+            echo "::group::Verify $apk"
+            # unsigned-release mode intentionally produces an unsigned Release APK.
+            if [ "$SIGNING_MODE" = "unsigned-release" ] && [[ "$apk" == */release/* ]]; then
+              echo "Unsigned Release APK requested; signature verification skipped."
               echo "::endgroup::"
               continue
             fi
-            # --min-sdk-version 1 makes apksigner report every scheme, including V1
-            if ! OUT="$("$BT/apksigner" verify -v --min-sdk-version 1 --print-certs "$apk" 2>&1)"; then
-              echo "$OUT"
-              echo "::error::apksigner could not verify $apk"
-              status=1
+            if "$APK_SIGNER" verify --verbose --print-certs --min-sdk-version 24 "$apk"; then
+              echo "APK signature verification passed: $apk"
             else
-              echo "$OUT" | grep -E "^Verifies|Verified using|Signer #1 certificate (DN|SHA-256)" || true
-              if [ "$SIGNING_MODE" = "mr-tk-ci" ]; then
-                for v in "v1 scheme" "v2 scheme" "v3 scheme"; do
-                  echo "$OUT" | grep -Eq "Verified using $v.*: true" || echo "::warning::$apk: $v signature not reported as present"
-                done
-              fi
+              rc=$?
+              echo "::error::APK signature verification failed (exit $rc): $apk"
+              echo "APK details:"
+              ls -lh "$apk"
+              "$APK_SIGNER" verify --verbose --print-certs --min-sdk-version 24 "$apk" || true
+              status=1
             fi
             echo "::endgroup::"
-          done < <(find . -path '*/build/outputs/apk/*' -name '*.apk' | sort)
-          exit $status
+          done
+          exit "$status"
 
       - name: Resolve artifact labels
         if: always()

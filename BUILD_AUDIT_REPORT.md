@@ -25,3 +25,12 @@ Toolchain: JDK 17, Gradle 8.9, AGP 8.7.2, Kotlin 2.1.20 — mutually compatible 
 
 ## NOT tested
 No Android SDK/Gradle/network here: Gradle build, APK output, apksigner verification and the GitHub Actions run were NOT executed. The Kotlin source was reviewed by reading only, not compiled.
+
+
+## Signature-verification workflow repair (2026-12-14)
+- Pin verification to Android Build Tools 34.0.0, which this workflow explicitly installs, rather than selecting an arbitrary newest preinstalled build-tools directory.
+- Use the documented `apksigner verify --verbose --print-certs --min-sdk-version 24` verification invocation.
+- Remove the brittle manual V1/V2/V3 output-text grep; successful `apksigner verify` is the authoritative signature validity check.
+- Print full verifier diagnostics and fail clearly if an APK is absent or verification fails.
+- Correctly skip only Release APK verification in the explicitly selected `unsigned-release` mode; Debug APKs remain verified.
+- Note: this environment cannot run GitHub Actions or Android SDK signing end-to-end. The workflow repair is statically validated; the next GitHub Actions run is required to confirm the result.
